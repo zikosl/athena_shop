@@ -237,7 +237,8 @@ fn open_connection(path: &std::path::Path) -> AppResult<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
+        "PRAGMA encoding = 'UTF-8';
+         PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA temp_store = MEMORY;",

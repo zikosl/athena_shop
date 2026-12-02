@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as QRCode from "qrcode";
 import { Barcode, CalendarDays, CircleDollarSign, Minus, Percent, Plus, Printer, Save, Search, ShoppingBag, SprayCan, Trash2, X } from "lucide-react";
 import { api } from "../../shared/api";
@@ -151,6 +151,29 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
   const [customDraft, setCustomDraft] = useState<{ product: Product; amount: string; quantity: string; option: string } | null>(null);
   const [customAmountOpen, setCustomAmountOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("");
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const [returnToScannerAfterCustom, setReturnToScannerAfterCustom] = useState(false);
+
+  function focusBarcodeSearch() {
+    window.requestAnimationFrame(() => barcodeInputRef.current?.focus());
+  }
+
+  function clearScanTimer() {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => () => clearScanTimer(), []);
+
+  useEffect(() => {
+    if (!customDraft && returnToScannerAfterCustom) {
+      setReturnToScannerAfterCustom(false);
+      focusBarcodeSearch();
+    }
+  }, [customDraft, returnToScannerAfterCustom]);
 
   useEffect(() => {
     const effectiveCategory = assortment === "perfumery" ? "Perfumerie" : category;
@@ -392,7 +415,8 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
   }
 
   async function addScannedBarcode(value: string) {
-    const barcode = value.trim();
+    clearScanTimer();
+    const barcode = value.trim().normalize("NFC");
     if (!barcode) return;
     try {
       const orderRef = parseOrderQr(barcode);
@@ -404,10 +428,15 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
         return;
       }
 
-      let product = productCatalog.find((item) => item.barcode.trim().toLowerCase() === barcode.toLowerCase());
+      const normalizedBarcode = barcode.toLocaleLowerCase();
+      let product = productCatalog.find((item) =>
+        item.barcode.trim().normalize("NFC").toLocaleLowerCase() === normalizedBarcode
+      );
       if (!product) {
         const matches = await api.products({ query: barcode, stock: "all" });
-        product = matches.find((item) => item.barcode.trim().toLowerCase() === barcode.toLowerCase());
+        product = matches.find((item) =>
+          item.barcode.trim().normalize("NFC").toLocaleLowerCase() === normalizedBarcode
+        );
       }
       if (!product) {
         showToast(tr("لم يتم العثور على منتج بهذا الباركود", "Aucun produit ne correspond à ce code-barres"), "error");
@@ -420,10 +449,14 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
       if (!allowNegativeStock && product.quantity <= 0) {
         showToast(tr("هذا المنتج غير متوفر في المخزون", "Ce produit est en rupture de stock"), "error");
         setQuery("");
+        focusBarcodeSearch();
         return;
       }
+      const requiresChoice = product.custom_type !== "standard";
+      if (requiresChoice) setReturnToScannerAfterCustom(true);
       addProduct(product);
       setQuery("");
+      if (!requiresChoice) focusBarcodeSearch();
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr("تعذرت قراءة الباركود", "Impossible de lire le code-barres"), "error");
     }
@@ -576,7 +609,7 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
         setCustomAmountOpen(true);
       } else if (event.key === "F2") {
         event.preventDefault();
-        document.querySelector<HTMLInputElement>(".pos-grid .searchbar input")?.focus();
+        focusBarcodeSearch();
       } else if (event.key === "F3") {
         event.preventDefault();
         setShowSaleDate((shown) => !shown);
@@ -605,11 +638,32 @@ export function PosPage({ language, user, shiftOpen, onOpenShift, onSale }: { la
           <div className="searchbar">
             <Search size={18} />
             <input
+              ref={barcodeInputRef}
               autoFocus
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              dir="ltr"
+              inputMode="text"
               aria-keyshortcuts="F2"
               placeholder={t.search}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setQuery(value);
+                clearScanTimer();
+                const normalized = value.trim().normalize("NFC").toLocaleLowerCase();
+                const exactMatch = productCatalog.some((product) =>
+                  product.barcode.trim().normalize("NFC").toLocaleLowerCase() === normalized
+                );
+                if (normalized && exactMatch) {
+                  scanTimerRef.current = window.setTimeout(() => {
+                    scanTimerRef.current = null;
+                    void addScannedBarcode(value);
+                  }, 180);
+                }
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();

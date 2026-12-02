@@ -1,5 +1,6 @@
 ﻿import { FormEvent, MouseEvent, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, Barcode, Check, ChevronLeft, ChevronRight, ClipboardList, Coins, Edit3, FileUp, History, ImagePlus, PackageMinus, PackagePlus, Plus, RefreshCcw, Save, Search, Tag, Trash2, Upload, X } from "lucide-react";
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../shared/api";
 import { money, productStockValues } from "../../shared/format";
@@ -153,7 +154,67 @@ export function StockPage({
   const [batchEntries, setBatchEntries] = useState<BatchEntry[]>([]);
   const [batchDetailPage, setBatchDetailPage] = useState(0);
   const [batchSaving, setBatchSaving] = useState(false);
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const scanLookupRef = useRef(false);
+  const [returnToScannerAfterEdit, setReturnToScannerAfterEdit] = useState(false);
   const load = () => api.products({ query, category, stock: stockFilter }).then(setProducts);
+
+  function focusBarcodeSearch() {
+    window.requestAnimationFrame(() => barcodeInputRef.current?.focus());
+  }
+
+  function clearScanTimer() {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+  }
+
+  async function openScannedProduct(value: string) {
+    clearScanTimer();
+    const barcode = value.trim().normalize("NFC");
+    if (barcode.length < 4 || scanLookupRef.current) return;
+    scanLookupRef.current = true;
+    try {
+      const matches = await api.products({ query: barcode, stock: "all" });
+      const normalizedBarcode = barcode.toLocaleLowerCase();
+      const product = matches.find((item) =>
+        item.barcode.trim().normalize("NFC").toLocaleLowerCase() === normalizedBarcode
+      );
+      if (!product) {
+        showToast(tr("لم يتم العثور على منتج بهذا الباركود", "Aucun produit ne correspond à ce code-barres"), "error");
+        return;
+      }
+      setReturnToScannerAfterEdit(true);
+      setQuery("");
+      openEditProduct(product);
+    } catch (err) {
+      showErrorToast(err, tr("تعذرت قراءة الباركود", "Impossible de lire le code-barres"));
+    } finally {
+      scanLookupRef.current = false;
+    }
+  }
+
+  useEffect(() => () => clearScanTimer(), []);
+
+  useEffect(() => {
+    if (!formOpen && returnToScannerAfterEdit) {
+      setReturnToScannerAfterEdit(false);
+      focusBarcodeSearch();
+    }
+  }, [formOpen, returnToScannerAfterEdit]);
+
+  useEffect(() => {
+    function handleStockShortcut(event: KeyboardEvent) {
+      if (event.key !== "F2") return;
+      if (formOpen || movementForm || historyProduct || barcodeProduct || contextMenu || categoryManagerOpen || flexyProduct || batchStep) return;
+      event.preventDefault();
+      focusBarcodeSearch();
+    }
+    window.addEventListener("keydown", handleStockShortcut);
+    return () => window.removeEventListener("keydown", handleStockShortcut);
+  }, [formOpen, movementForm, historyProduct, barcodeProduct, contextMenu, categoryManagerOpen, flexyProduct, batchStep]);
 
   const batchFilteredCandidates = useMemo(() => {
     const search = batchQuery.trim().toLocaleLowerCase();
@@ -760,7 +821,36 @@ export function StockPage({
           </div>
         )}
         <div className="filter-row">
-          <div className="searchbar"><Search size={18} /><input placeholder={t.search} value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+          <div className="searchbar"><Search size={18} /><input
+            ref={barcodeInputRef}
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            dir="ltr"
+            inputMode="text"
+            aria-keyshortcuts="F2"
+            placeholder={t.search}
+            value={query}
+            onChange={(event) => {
+              const value = event.target.value;
+              setQuery(value);
+              clearScanTimer();
+              if (value.trim().normalize("NFC").length >= 4) {
+                scanTimerRef.current = window.setTimeout(() => {
+                  scanTimerRef.current = null;
+                  void openScannedProduct(value);
+                }, 180);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void openScannedProduct(query);
+              }
+            }}
+          /></div>
           <SelectControl aria-label={t.category} value={category} onValueChange={setCategory} options={[{ value: "", label: t.allCategories }, ...categories.map((item) => ({ value: item, label: item }))]} />
           <SelectControl aria-label={t.stockFilter} value={stockFilter} onValueChange={(value) => setStockFilter(value as ProductStockFilter)} options={[{ value: "all", label: t.stockAll }, { value: "available", label: t.inStock }, { value: "low", label: t.lowOnly }, { value: "out", label: t.outOfStock }, { value: "negative", label: t.negativeOnly }]} />
         </div>
